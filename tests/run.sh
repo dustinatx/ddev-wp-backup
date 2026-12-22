@@ -19,14 +19,19 @@ cat > "$SUITE_TMP/bin/ddev" <<'STUB'
 #!/bin/bash
 # Like the real ddev, finds the project by walking up from the current
 # directory, and fails if that directory has been deleted.
+#
+# STUB_FAIL      fail this command (export-db or import-db)
+# STUB_BAD_DUMP  if set, export-db succeeds but writes a file that is not gzip
 set -euo pipefail
 root="$(/bin/pwd -P 2>/dev/null)" || { echo "stub ddev: error determining the current directory" >&2; exit 1; }
 while [ ! -f "$root/.ddev/config.yaml" ]; do
     [ "$root" != "/" ] || { echo "stub ddev: could not find a project" >&2; exit 1; }
     root="$(dirname "$root")"
 done
+if [ "${STUB_FAIL:-}" = "$1" ]; then echo "stub ddev: forced failure of $1" >&2; exit 1; fi
 case "$*" in
-    "export-db --gzip -f "*) gzip -c "$root/.ddev/stub-db.txt" > "$4" ;;
+    "export-db --gzip -f "*)
+        if [ -n "${STUB_BAD_DUMP:-}" ]; then echo "not gzip" > "$4"; else gzip -c "$root/.ddev/stub-db.txt" > "$4"; fi ;;
     "import-db --file="*)    gzip -dc "${2#--file=}" > "$root/.ddev/stub-db.txt" ;;
     *) echo "stub ddev: unexpected arguments: $*" >&2; exit 1 ;;
 esac
@@ -83,6 +88,27 @@ wpb() {
     (cd "$dir" && DDEV_APPROOT="$SITE" PATH="$SUITE_TMP/bin:$PATH" "$WP_BACKUP" "$@" <<< "$answer")
 }
 
+# run COMMAND... : for commands that may fail. Sets RC and OUT (stdout and stderr).
+run() {
+    assert_sandboxed
+    RC=0
+    OUT="$("$@" 2>&1)" || RC=$?
+    echo "exit $RC: $OUT"
+}
+says() { grep -qF -- "$1" <<< "$OUT" || fail "output does not say '$1'"; }
+not_says() { ! grep -qF -- "$1" <<< "$OUT" || fail "output says '$1'"; }
+
+# Give the rest of this test a PATH without the named commands.
+hide_tools() { # NAME...
+    local dir="$SUITE_TMP/${FUNCNAME[1]}/path" name skip=()
+    for name in "$@"; do skip+=(! -name "$name"); done
+    mkdir -p "$dir"
+    find /usr/bin/ -mindepth 1 -maxdepth 1 "${skip[@]}" -exec ln -s -t "$dir" {} +
+    PATH="$dir"
+    for name in "$@"; do ! command -v "$name" || fail "$name is still in PATH"; done
+}
+
+backup_files() { (cd "$SITE/.ddev/backups" && ls); }
 last_id() { jq -r '.[-1].id' "$SITE/.ddev/backups/index.json"; }
 index_count() { jq length "$SITE/.ddev/backups/index.json"; }
 members() { tar -tzf "$SITE/.ddev/backups/$1-files.tar.gz" | sort; }
@@ -192,6 +218,57 @@ t_list_cleanup_and_rebuild() {
     echo "[]" > "$SITE/.ddev/backups/index.json"
     wpb "$SITE" "" rebuild
     assert_same "backups found by rebuild" 2 "$(index_count)"
+}
+
+# ---------------------------------------------------------------- failures
+assert_backup_fails_cleanly() {
+    local scope
+    for scope in db plugins full; do
+        run wpb "$SITE" "" "$scope"
+        assert_same "$scope: exit code" 1 "$RC"
+        not_says "Backup created"
+        assert_same "$scope: files left behind" index.json "$(backup_files)"
+        assert_same "$scope: index entries" 0 "$(index_count)"
+    done
+}
+
+t_failed_export_leaves_nothing() {
+    new_site "${FUNCNAME[0]}"
+    export STUB_FAIL=export-db
+    assert_backup_fails_cleanly
+    says "Database backup failed"
+}
+
+t_corrupt_dump_is_rejected() {
+    new_site "${FUNCNAME[0]}"
+    export STUB_BAD_DUMP=1
+    assert_backup_fails_cleanly
+    says "Backup verification failed"
+}
+
+t_failed_import_is_reported() {
+    new_site "${FUNCNAME[0]}"
+    local scope
+    export STUB_FAIL=import-db
+    for scope in db plugins; do
+        wpb "$SITE" "" "$scope"
+        run wpb "$SITE" y restore "$scope"
+        assert_same "$scope: exit code" 1 "$RC"
+        says "Database import failed"
+        not_says "Restore complete"
+    done
+}
+
+# ---------------------------------------------------------------- missing tools
+t_round_trip_plugins_without_pv_or_pigz() { new_site "${FUNCNAME[0]}"; hide_tools pv pigz; round_trip plugins; }
+t_round_trip_full_without_pv_or_pigz()    { new_site "${FUNCNAME[0]}"; hide_tools pv pigz; round_trip full; }
+
+t_missing_jq_is_reported() {
+    new_site "${FUNCNAME[0]}"
+    hide_tools jq
+    run wpb "$SITE" "" plugins
+    assert_same "exit code" 1 "$RC"
+    says "jq is required"
 }
 
 # ---------------------------------------------------------------- running from a subdirectory
