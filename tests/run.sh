@@ -683,7 +683,7 @@ t_restore_refuses_an_archive_without_the_scopes_files() {
 # Put a wrapper for TOOL first in PATH. It runs CODE, then the real tool.
 wrap_tool() { # TOOL CODE
     local dir="$SITE/../path"
-    mkdir "$dir"
+    mkdir -p "$dir"
     printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$dir/$1"
     chmod +x "$dir/$1"
     PATH="$dir:$PATH"
@@ -695,6 +695,18 @@ t_killed_during_extraction_changes_nothing() {
     backup_then_change full
     # shellcheck disable=SC2016 # expanded by the wrapper
     wrap_tool tar '[[ "$1" != -x* ]] || { kill -TERM "$PPID"; sleep 0.2; }'
+    assert_restore_refused full "Restore cancelled"
+}
+
+# A second Ctrl-C, or the terminal closing, reaches both wp-backup and the rm
+# that is cleaning up.
+t_second_signal_does_not_stop_the_cleanup() {
+    new_site "${FUNCNAME[0]}"
+    backup_then_change full
+    # shellcheck disable=SC2016 # expanded by the wrapper
+    wrap_tool tar '[[ "$1" != -x* ]] || { kill -TERM "$PPID"; sleep 0.2; }'
+    # shellcheck disable=SC2016 # expanded by the wrapper
+    wrap_tool rm 'kill -HUP "$PPID" "$$"'
     assert_restore_refused full "Restore cancelled"
 }
 

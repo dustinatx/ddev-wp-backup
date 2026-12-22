@@ -618,8 +618,10 @@ restore_files() {
 
     # Not local: the EXIT trap needs it.
     STAGE=$(mktemp -d "${BACKUP_DIR}/restore.XXXXXX")
-    trap 'rm -rf "$STAGE"' EXIT
-    trap 'echo "Restore cancelled. Nothing was changed."; exit 1' INT TERM HUP
+    # Ignore further signals while cleaning up, such as a second Ctrl-C or the
+    # terminal closing. They would also reach rm.
+    trap 'trap "" INT TERM HUP; rm -rf "$STAGE"' EXIT
+    trap 'trap "" INT TERM HUP; echo "Restore cancelled. Nothing was changed."; exit 1' INT TERM HUP
     mkdir "$STAGE/new" "$STAGE/old"
 
     if [ "$HAS_PV" = true ]; then
@@ -724,6 +726,7 @@ restore_backup() {
     # extraction must not change the DB, import-db writes wp-config files, and
     # newer plugins must not run against the older DB.
     echo -e "${GREEN}✔ Importing database...${RESET}"
+    trap : INT # Ctrl-C stops ddev, then this explains what is left to do
     if ! ddev import-db --file="${BACKUP_DIR}/${db}" < /dev/null; then
         echo -e "${RED}✗ Database import failed${RESET}"
         [ "$backup_scope" = "db" ] || echo "  The files were restored. Only the database still needs importing."
