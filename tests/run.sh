@@ -578,19 +578,62 @@ t_scoped_restore_works_without_wp_content() {
     assert_same "plugins not restored" "$before" "$(plugin_files)"
 }
 
-# ---------------------------------------------------------------- known defects
-# Only files are checked: the database import may still be running in the
-# background after a failed restore, which is part of the same defect.
-known_restore_with_missing_archive_keeps_files() {
-    new_site "${FUNCNAME[0]}"
-    local before
-    wpb "$SITE" "" plugins
-    rm "${SITE:?}/.ddev/backups/$(last_id)-files.tar.gz"
-    before="$(plugin_files)"
-    run wpb "$SITE" y restore plugins
-    assert_same "plugin files changed" "$before" "$(plugin_files)"
+# ---------------------------------------------------------------- backups that cannot be restored
+# The site is changed after the backup, so anything a restore replaces would show.
+backup_then_change() { # SCOPE
+    wpb "$SITE" "" "$1"
+    mutate_site
 }
 
+assert_restore_refused() { # SCOPE MESSAGE
+    local before
+    before="$(snapshot)"
+    run wpb "$SITE" y restore "$1"
+    assert_same "$1: exit code" 1 "$RC"
+    says "$2"
+    says "Nothing was changed"
+    not_says "This will" # the warning before the prompt
+    not_says "Restore complete"
+    assert_same "$1: site changed" "$before" "$(snapshot)"
+}
+
+t_restore_refuses_a_missing_archive() {
+    local scope
+    for scope in plugins full; do
+        new_site "${FUNCNAME[0]}/$scope"
+        backup_then_change "$scope"
+        rm "$(archive)"
+        assert_restore_refused "$scope" "$(basename "$(archive)") is missing"
+    done
+}
+
+t_restore_refuses_a_missing_dump() {
+    new_site "${FUNCNAME[0]}"
+    local scope
+    for scope in db plugins; do
+        wpb "$SITE" "" "$scope"
+        rm "$(dump)"
+        assert_restore_refused "$scope" "$(basename "$(dump)") is missing"
+    done
+}
+
+t_restore_refuses_a_damaged_dump() {
+    new_site "${FUNCNAME[0]}"
+    backup_then_change plugins
+    truncate -s 20 "$(dump)"
+    assert_restore_refused plugins "$(basename "$(dump)") is damaged"
+    : > "$(dump)"
+    assert_restore_refused plugins "$(basename "$(dump)") is damaged"
+}
+
+t_restore_refuses_an_unknown_scope() {
+    new_site "${FUNCNAME[0]}"
+    backup_then_change plugins
+    sed -i 's/"scope": "plugins"/"scope": "uploads"/' "$SITE/.ddev/backups/index.json"
+    assert_restore_refused uploads "unknown scope 'uploads'"
+}
+
+# ---------------------------------------------------------------- known defects
 known_restore_with_truncated_archive_keeps_files() {
     new_site "${FUNCNAME[0]}"
     local before
@@ -602,28 +645,11 @@ known_restore_with_truncated_archive_keeps_files() {
     assert_same "plugin files changed" "$before" "$(plugin_files)"
 }
 
-# The site is changed after the backup, so replacing its files would show.
 assert_restore_keeps_plugin_files() {
     local before
     before="$(plugin_files)"
     run wpb "$SITE" y restore plugins
     assert_same "plugin files changed" "$before" "$(plugin_files)"
-}
-
-known_restore_with_missing_dump_keeps_files() {
-    new_site "${FUNCNAME[0]}"
-    wpb "$SITE" "" plugins
-    mutate_site
-    rm "$(dump)"
-    assert_restore_keeps_plugin_files
-}
-
-known_restore_with_truncated_dump_keeps_files() {
-    new_site "${FUNCNAME[0]}"
-    wpb "$SITE" "" plugins
-    mutate_site
-    truncate -s 20 "$(dump)"
-    assert_restore_keeps_plugin_files
 }
 
 # What a failed backup of a missing directory leaves: a valid archive of nothing.

@@ -544,6 +544,33 @@ find_latest_backup() {
 }
 
 # ----------------------------------------------------------
+# Refuse a restore that cannot work. The archive is only checked for existence:
+# reading it all takes as long as extracting it.
+# ----------------------------------------------------------
+check_restorable() {
+    local scope="$1" files="$2" db="$3" file
+
+    if ! is_valid_scope "$scope"; then
+        echo -e "${RED}Cannot restore:${RESET} unknown scope '${scope}'. Nothing was changed."
+        exit 1
+    fi
+
+    local needed=("$db")
+    [ "$scope" = "db" ] || needed+=("$files")
+    for file in "${needed[@]}"; do
+        if [ ! -f "${BACKUP_DIR}/${file}" ]; then
+            echo -e "${RED}Cannot restore:${RESET} ${file} is missing. Nothing was changed."
+            exit 1
+        fi
+    done
+
+    if ! $GZIP_CMD -t "${BACKUP_DIR}/${db}" 2>/dev/null; then
+        echo -e "${RED}Cannot restore:${RESET} ${db} is damaged. Nothing was changed."
+        exit 1
+    fi
+}
+
+# ----------------------------------------------------------
 # Restore a backup
 # ----------------------------------------------------------
 restore_backup() {
@@ -580,6 +607,8 @@ restore_backup() {
     backup_scope=$(echo "$backup_json" | jq -r '.scope')
 
     echo -e "${YELLOW}Restoring backup:${RESET} $id"
+
+    check_restorable "$backup_scope" "$files" "$db"
 
     # Scope-aware deletion and warning
     case "$backup_scope" in
