@@ -525,9 +525,60 @@ t_full_restore_works_without_wp_content() {
     assert_same "wiped site not restored" "$before" "$(snapshot)"
 }
 
-# ---------------------------------------------------------------- known defects
+# ---------------------------------------------------------------- what a restore must preserve
 plugin_files() { snapshot | grep -F ./wp-content/plugins; }
+archive() { echo "$SITE/.ddev/backups/$(last_id)-files.tar.gz"; }
+dump() { echo "$SITE/.ddev/backups/$(last_id)-db.sql.gz"; }
 
+# Modes and link targets, which snapshot does not cover.
+modes_and_links() { # DIR
+    (cd "$SITE" && find "$1" -mindepth 1 -path ./.ddev -prune -o -printf '%p %M %l\n' | sort)
+}
+
+t_restore_keeps_modes_and_symlinks() {
+    local scope dir before
+    for scope in plugins full; do
+        new_site "${FUNCNAME[0]}/$scope"
+        dir=.
+        [ "$scope" = full ] || dir=./wp-content/plugins
+        chmod 750 "$SITE/wp-content/plugins/alpha"
+        chmod 755 "$SITE/wp-content/plugins/alpha/alpha.php"
+        chmod 600 "$SITE/wp-config.php"
+        ln -s alpha.php "$SITE/wp-content/plugins/alpha/link.php"
+        ln -s no-such-target "$SITE/broken-link"
+        before="$(modes_and_links "$dir")"
+        wpb "$SITE" "" "$scope"
+        mutate_site
+        chmod 700 "$SITE/wp-content/plugins/alpha"
+        chmod 644 "$SITE/wp-content/plugins/alpha/alpha.php" "$SITE/wp-config.php"
+        rm "$SITE/wp-content/plugins/alpha/link.php"
+        ln -sfn another-target "$SITE/broken-link"
+        wpb "$SITE" y restore "$scope"
+        assert_same "$scope: modes or links" "$before" "$(modes_and_links "$dir")"
+    done
+}
+
+t_extensions_restore_removes_mu_plugins_missing_from_the_archive() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" extensions
+    tar -czf "$(archive)" -C "$SITE" wp-content/plugins wp-content/themes wp-content/index.php
+    wpb "$SITE" y restore extensions
+    [ ! -e "$SITE/wp-content/mu-plugins" ] || fail "mu-plugins was kept"
+    [ ! -e "$SITE/wp-content/object-cache.php" ] || fail "a drop-in was kept"
+    [ -f "$SITE/wp-content/plugins/alpha/alpha.php" ] || fail "plugins were not restored"
+}
+
+t_scoped_restore_works_without_wp_content() {
+    new_site "${FUNCNAME[0]}"
+    local before
+    before="$(plugin_files)"
+    wpb "$SITE" "" plugins
+    rm -r "${SITE:?}/wp-content"
+    wpb "$SITE" y restore plugins
+    assert_same "plugins not restored" "$before" "$(plugin_files)"
+}
+
+# ---------------------------------------------------------------- known defects
 # Only files are checked: the database import may still be running in the
 # background after a failed restore, which is part of the same defect.
 known_restore_with_missing_archive_keeps_files() {
@@ -549,6 +600,61 @@ known_restore_with_truncated_archive_keeps_files() {
     before="$(plugin_files)"
     run wpb "$SITE" y restore plugins
     assert_same "plugin files changed" "$before" "$(plugin_files)"
+}
+
+# The site is changed after the backup, so replacing its files would show.
+assert_restore_keeps_plugin_files() {
+    local before
+    before="$(plugin_files)"
+    run wpb "$SITE" y restore plugins
+    assert_same "plugin files changed" "$before" "$(plugin_files)"
+}
+
+known_restore_with_missing_dump_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" plugins
+    mutate_site
+    rm "$(dump)"
+    assert_restore_keeps_plugin_files
+}
+
+known_restore_with_truncated_dump_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" plugins
+    mutate_site
+    truncate -s 20 "$(dump)"
+    assert_restore_keeps_plugin_files
+}
+
+# What a failed backup of a missing directory leaves: a valid archive of nothing.
+known_restore_with_empty_archive_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" plugins
+    mutate_site
+    tar -czf "$(archive)" -T /dev/null
+    assert_restore_keeps_plugin_files
+}
+
+# Put a tar first in PATH that kills wp-backup as soon as it starts extracting.
+# TERM, because bash ignores INT in the background jobs this suite runs in.
+kill_during_extraction() {
+    local dir="$SUITE_TMP/${FUNCNAME[1]}/path"
+    mkdir "$dir"
+    cat > "$dir/tar" <<WRAPPER
+#!/bin/bash
+if [[ "\$1" == -x* ]]; then kill -TERM "\$PPID"; sleep 0.2; fi
+exec "$(command -v tar)" "\$@"
+WRAPPER
+    chmod +x "$dir/tar"
+    PATH="$dir:$PATH"
+}
+
+known_killed_restore_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" plugins
+    mutate_site
+    kill_during_extraction
+    assert_restore_keeps_plugin_files
 }
 
 known_failed_backup_leaves_no_archive() {
