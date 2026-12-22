@@ -147,11 +147,16 @@ INDEX_FILE="${BACKUP_DIR}/index.json"      # Metadata index
 
 ### Testing Changes
 
-Run the regression suite first. It uses fake projects and a stub `ddev`, so it needs no Docker and touches no real site:
+Run the regression suite and shellcheck first. The suite uses fake projects and a stub `ddev`, so it needs no Docker and touches no real site:
 
 ```bash
 tests/run.sh
+tests/lint.sh    # shellcheck (needs uvx)
 ```
+
+- `KNOWN` marks a recorded defect that is not fixed yet; it does not fail the run. Once the defect is fixed its test fails: rename the function from `known_*` to `t_*`.
+- `~/.ddev/commands/host/wp-backup` is usually a symlink to this repo, so an edit is live as soon as it is saved. To try a risky edit first, test a copy: `WP_BACKUP=/path/to/copy tests/run.sh`.
+- The stub can't show how real DDEV behaves, and it only knows the two `ddev` commands `wp-backup` uses. Add any new one to it.
 
 Then, when modifying wp-backup, check against real DDEV:
 
