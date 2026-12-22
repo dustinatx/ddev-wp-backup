@@ -313,6 +313,17 @@ t_cleanup_db_scope() {
     assert_backups "db scope" "$plugins"
 }
 
+# rebuild records `files: null` for db backups, which cleanup must not misread.
+t_cleanup_of_db_backups_works_after_rebuild() {
+    new_site "${FUNCNAME[0]}"
+    local d1=db-20260101-000001-a d2=db-20260101-000002-b d3=db-20260101-000003-c p1=plugins-20260101-000004-a
+    seed_backups "$d1" "$d2" "$d3" "$p1"
+    run wpb "$SITE" y cleanup db --keep 1
+    assert_backups "keep 1" "$d3" "$p1"
+    run wpb "$SITE" y cleanup db
+    assert_backups "whole scope" "$p1"
+}
+
 t_cleanup_keep_across_scopes() {
     new_site "${FUNCNAME[0]}"
     local p1=plugins-20260101-000001-a p2=plugins-20260101-000002-b p3=plugins-20260101-000003-c \
@@ -553,17 +564,6 @@ known_extensions_backup_works_without_mu_plugins() {
     rm -r "${SITE:?}/wp-content/mu-plugins"
     run wpb "$SITE" "" extensions
     assert_same "exit code" 0 "$RC"
-}
-
-# rebuild records `files: null` for db backups, which cleanup then misreads.
-known_cleanup_of_db_backups_works_after_rebuild() {
-    new_site "${FUNCNAME[0]}"
-    local d1=db-20260101-000001-a d2=db-20260101-000002-b d3=db-20260101-000003-c p1=plugins-20260101-000004-a
-    seed_backups "$d1" "$d2" "$d3" "$p1"
-    run wpb "$SITE" y cleanup db --keep 1
-    assert_backups "keep 1" "$d3" "$p1"
-    run wpb "$SITE" y cleanup db
-    assert_backups "whole scope" "$p1"
 }
 
 # ---------------------------------------------------------------- runner

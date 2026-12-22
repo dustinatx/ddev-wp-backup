@@ -813,7 +813,7 @@ cleanup_backups() {
         while IFS=$'\t' read -r id files db; do
             [ "$files" != "null" ] && rm -f "${BACKUP_DIR}/${files}"
             rm -f "${BACKUP_DIR}/${db}"
-        done < <(echo "$filtered" | jq -r '.[] | [.id, .files, .db] | @tsv')
+        done < <(echo "$filtered" | jq -r '.[] | [.id, (.files // "null"), .db] | @tsv')
 
         jq --arg t "$target" '[.[] | select(.scope != $t and .name != $t)]' \
            "${INDEX_FILE}" > "${INDEX_FILE}.tmp"
@@ -895,7 +895,7 @@ cleanup_backups() {
     while IFS=$'\t' read -r id files db; do
         [ "$files" != "null" ] && rm -f "${BACKUP_DIR}/${files}"
         rm -f "${BACKUP_DIR}/${db}"
-    done < <(echo "$to_delete" | jq -r '.[] | [.id, .files, .db] | @tsv')
+    done < <(echo "$to_delete" | jq -r '.[] | [.id, (.files // "null"), .db] | @tsv')
 
     # Update index with only kept backups
     echo "$to_keep" > "${INDEX_FILE}.tmp"
