@@ -131,14 +131,14 @@ round_trip() { # SCOPE [DIR]
 }
 
 # ---------------------------------------------------------------- existing behaviour
-t_round_trip_db()         { new_site "$FUNCNAME"; round_trip db; [ ! -e "$SITE/.ddev/backups/$(last_id)-files.tar.gz" ] || fail "db scope made a files archive"; }
-t_round_trip_plugins()    { new_site "$FUNCNAME"; round_trip plugins; }
-t_round_trip_themes()     { new_site "$FUNCNAME"; round_trip themes; }
-t_round_trip_extensions() { new_site "$FUNCNAME"; round_trip extensions; }
-t_round_trip_full()       { new_site "$FUNCNAME"; round_trip full; }
+t_round_trip_db()         { new_site "${FUNCNAME[0]}"; round_trip db; [ ! -e "$SITE/.ddev/backups/$(last_id)-files.tar.gz" ] || fail "db scope made a files archive"; }
+t_round_trip_plugins()    { new_site "${FUNCNAME[0]}"; round_trip plugins; }
+t_round_trip_themes()     { new_site "${FUNCNAME[0]}"; round_trip themes; }
+t_round_trip_extensions() { new_site "${FUNCNAME[0]}"; round_trip extensions; }
+t_round_trip_full()       { new_site "${FUNCNAME[0]}"; round_trip full; }
 
 t_default_scope_is_full_without_ddev_dir() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     wpb "$SITE" ""
     local id; id="$(last_id)"
     [[ "$id" == full-* ]] || fail "default scope gave $id"
@@ -148,7 +148,7 @@ t_default_scope_is_full_without_ddev_dir() {
 }
 
 t_declining_restore_changes_nothing() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     local scope changed
     for scope in db plugins themes extensions full; do wpb "$SITE" "" "$scope"; done
     mutate_site
@@ -160,7 +160,7 @@ t_declining_restore_changes_nothing() {
 }
 
 t_restore_by_name_and_id() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     local first
     echo one > "$SITE/.ddev/stub-db.txt"; wpb "$SITE" "" db -n same; first="$(last_id)"
     sleep 1.1
@@ -176,7 +176,7 @@ t_restore_by_name_and_id() {
 }
 
 t_list_cleanup_and_rebuild() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     local newest out
     wpb "$SITE" "" plugins -n old
     sleep 1.1
@@ -205,19 +205,19 @@ same_archive_from_subdirs() { # SCOPE
     done
 }
 
-t_subdir_archive_plugins()    { new_site "$FUNCNAME"; same_archive_from_subdirs plugins; }
-t_subdir_archive_themes()     { new_site "$FUNCNAME"; same_archive_from_subdirs themes; }
-t_subdir_archive_extensions() { new_site "$FUNCNAME"; same_archive_from_subdirs extensions; }
-t_subdir_archive_full()       { new_site "$FUNCNAME"; same_archive_from_subdirs full; }
+t_subdir_archive_plugins()    { new_site "${FUNCNAME[0]}"; same_archive_from_subdirs plugins; }
+t_subdir_archive_themes()     { new_site "${FUNCNAME[0]}"; same_archive_from_subdirs themes; }
+t_subdir_archive_extensions() { new_site "${FUNCNAME[0]}"; same_archive_from_subdirs extensions; }
+t_subdir_archive_full()       { new_site "${FUNCNAME[0]}"; same_archive_from_subdirs full; }
 
 t_subdir_full_round_trip() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     round_trip full "$SITE/wp-content/themes/mytheme"
 }
 
 # Restore deletes the directory it is run from, then still has to import the DB.
 t_restore_from_inside_deleted_directory() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     local before changed
     before="$(snapshot)"
     wpb "$SITE" "" plugins
@@ -237,8 +237,8 @@ direct() { # DIR ARGS...
 }
 
 t_refuses_to_run_outside_a_project() {
-    new_site "$FUNCNAME"
-    local dir="$SUITE_TMP/$FUNCNAME/elsewhere" out
+    new_site "${FUNCNAME[0]}"
+    local dir="$SUITE_TMP/${FUNCNAME[0]}/elsewhere" out
     mkdir "$dir"
     if out="$(direct "$dir" list 2>&1)"; then fail "ran outside a project"; fi
     grep -q 'not a DDEV project' <<< "$out" || fail "unclear message: $out"
@@ -246,13 +246,13 @@ t_refuses_to_run_outside_a_project() {
 }
 
 t_direct_run_from_project_root_works() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     direct "$SITE" plugins
     assert_same "backups made" 1 "$(index_count)"
 }
 
 t_full_restore_works_without_wp_content() {
-    new_site "$FUNCNAME"
+    new_site "${FUNCNAME[0]}"
     local before
     before="$(snapshot)"
     wpb "$SITE" "" full

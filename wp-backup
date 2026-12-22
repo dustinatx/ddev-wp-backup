@@ -436,7 +436,7 @@ create_backup() {
     jq --arg id "$id" \
        --arg scope "$scope" \
        --arg name "$name" \
-       --arg ts $(date -Is) \
+       --arg ts "$(date -Is)" \
        --arg files "$files_tar" \
        --arg db "$db_dump" \
        '. += [{
@@ -794,7 +794,7 @@ cleanup_backups() {
         [[ "$yn" == "y" ]] || exit 0
 
         if [ -z "$target" ]; then
-            rm -rf "${BACKUP_DIR}"/*
+            rm -rf "${BACKUP_DIR:?}"/*
             echo "[]" > "${INDEX_FILE}"
             echo -e "${GREEN}✔ All backups deleted.${RESET}"
             return
