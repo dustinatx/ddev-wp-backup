@@ -29,6 +29,12 @@ RESET="\033[0m"
 # Paths
 # ----------------------------------------------------------
 PROJECT_ROOT="${DDEV_APPROOT:-.}"
+
+# DDEV runs host commands in the caller's directory. Work from the root so tar
+# and nested ddev calls agree with PROJECT_ROOT, even if restore deletes that
+# directory.
+cd "$PROJECT_ROOT"
+
 BACKUP_DIR="${PROJECT_ROOT}/.ddev/backups"
 INDEX_FILE="${BACKUP_DIR}/index.json"
 

@@ -194,6 +194,39 @@ t_list_cleanup_and_rebuild() {
     assert_same "backups found by rebuild" 2 "$(index_count)"
 }
 
+# ---------------------------------------------------------------- running from a subdirectory
+same_archive_from_subdirs() { # SCOPE
+    local expected dir
+    wpb "$SITE" "" "$1" -n root
+    expected="$(members "$(last_id)")"
+    for dir in wp-content/themes/mytheme wp-content/plugins .ddev; do
+        wpb "$SITE/$dir" "" "$1" -n "from $(basename "$dir" | tr -d .)"
+        assert_same "$1 archive made from $dir differs" "$expected" "$(members "$(last_id)")"
+    done
+}
+
+t_subdir_archive_plugins()    { new_site "$FUNCNAME"; same_archive_from_subdirs plugins; }
+t_subdir_archive_themes()     { new_site "$FUNCNAME"; same_archive_from_subdirs themes; }
+t_subdir_archive_extensions() { new_site "$FUNCNAME"; same_archive_from_subdirs extensions; }
+t_subdir_archive_full()       { new_site "$FUNCNAME"; same_archive_from_subdirs full; }
+
+t_subdir_full_round_trip() {
+    new_site "$FUNCNAME"
+    round_trip full "$SITE/wp-content/themes/mytheme"
+}
+
+# Restore deletes the directory it is run from, then still has to import the DB.
+t_restore_from_inside_deleted_directory() {
+    new_site "$FUNCNAME"
+    local before changed
+    before="$(snapshot)"
+    wpb "$SITE" "" plugins
+    mutate_site
+    changed="$(snapshot)"
+    wpb "$SITE/wp-content/plugins/alpha" y restore plugins
+    assert_restored plugins "$before" "$changed"
+}
+
 # ---------------------------------------------------------------- runner
 tests=() pids=() failed=0
 while read -r _ _ t; do [[ "$t" == t_* ]] && tests+=("$t"); done < <(declare -F)

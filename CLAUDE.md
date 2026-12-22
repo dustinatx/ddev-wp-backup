@@ -117,7 +117,7 @@ Scope-aware deletion during restore (lines 574-617):
 ### File Paths
 
 ```bash
-PROJECT_ROOT="$(pwd)"                      # Current directory
+PROJECT_ROOT="${DDEV_APPROOT:-.}"          # Set by DDEV; the script cd's here at startup
 BACKUP_DIR="${PROJECT_ROOT}/.ddev/backups" # Backup storage
 INDEX_FILE="${BACKUP_DIR}/index.json"      # Metadata index
 ```
@@ -147,7 +147,13 @@ INDEX_FILE="${BACKUP_DIR}/index.json"      # Metadata index
 
 ### Testing Changes
 
-When modifying wp-backup:
+Run the regression suite first. It uses fake projects and a stub `ddev`, so it needs no Docker and touches no real site:
+
+```bash
+tests/run.sh
+```
+
+Then, when modifying wp-backup, check against real DDEV:
 
 ```bash
 # Test backup creation
