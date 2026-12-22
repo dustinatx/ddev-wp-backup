@@ -571,6 +571,91 @@ check_restorable() {
 }
 
 # ----------------------------------------------------------
+# Set PATHS to everything a scope covers that exists under a directory (the
+# site, or an extracted backup), relative to that directory.
+# ----------------------------------------------------------
+scope_paths() {
+    local root="$1" scope="$2" path
+
+    case "$scope" in
+        plugins|themes)
+            set -- "$root/wp-content/$scope"
+            ;;
+        extensions)
+            set -- "$root"/wp-content/{plugins,themes,mu-plugins,*.php}
+            ;;
+        full)
+            shopt -s dotglob
+            set -- "$root"/*
+            shopt -u dotglob
+            ;;
+    esac
+
+    PATHS=()
+    for path in "$@"; do
+        [ -e "$path" ] || [ -L "$path" ] || continue
+        [ "$path" != "$root/.ddev" ] || continue
+        PATHS+=("${path#"$root"/}")
+    done
+}
+
+# Move each of PATHS from one directory to another.
+move_paths() {
+    local from="$1" to="$2" path
+    for path in "${PATHS[@]}"; do
+        mkdir -p "$(dirname "$to/$path")"
+        mv -T "$from/$path" "$to/$path"
+    done
+}
+
+# ----------------------------------------------------------
+# Replace a scope's files with those in an archive. The archive is extracted in
+# full next to the backups first, so a bad one changes nothing. The swap is then
+# only renames, because that is the same filesystem.
+# ----------------------------------------------------------
+restore_files() {
+    local scope="$1" archive="$2" extracted=true
+
+    # Not local: the EXIT trap needs it.
+    STAGE=$(mktemp -d "${BACKUP_DIR}/restore.XXXXXX")
+    trap 'rm -rf "$STAGE"' EXIT
+    trap 'echo "Restore cancelled. Nothing was changed."; exit 1' INT TERM HUP
+    mkdir "$STAGE/new" "$STAGE/old"
+
+    if [ "$HAS_PV" = true ]; then
+        echo -e "${GREEN}✔ Extracting files (with progress)...${RESET}"
+        # pv can automatically detect file size when reading from a file
+        pv "$archive" | $GZIP_CMD -dc | tar -xf - -C "$STAGE/new" || extracted=false
+    else
+        echo -e "${GREEN}✔ Extracting files...${RESET}"
+        $GZIP_CMD -dc "$archive" | tar -xf - -C "$STAGE/new" || extracted=false
+    fi
+    if [ "$extracted" = false ]; then
+        echo -e "${RED}✗ Could not extract $(basename "$archive").${RESET} Nothing was changed."
+        exit 1
+    fi
+
+    scope_paths "$STAGE/new" "$scope"
+    if [ "${#PATHS[@]}" -eq 0 ]; then
+        echo -e "${RED}✗ $(basename "$archive") has no files for scope '${scope}'.${RESET} Nothing was changed."
+        exit 1
+    fi
+    local new_paths=("${PATHS[@]}")
+
+    trap '' INT TERM HUP
+    trap 'echo -e "${RED}✗ Restore stopped while replacing files.${RESET} The database was not changed."
+          echo "  Your previous files: $STAGE/old"
+          echo "  The backup'"'"'s files:  $STAGE/new"' EXIT
+    scope_paths "$PROJECT_ROOT" "$scope"
+    move_paths "$PROJECT_ROOT" "$STAGE/old"
+    PATHS=("${new_paths[@]}")
+    move_paths "$STAGE/new" "$PROJECT_ROOT"
+    trap - EXIT INT TERM HUP
+
+    rm -rf "$STAGE" || echo -e "${YELLOW}⚠ Could not delete all of ${STAGE}. It is no longer needed.${RESET}"
+}
+
+# ----------------------------------------------------------
 # Restore a backup
 # ----------------------------------------------------------
 restore_backup() {
@@ -610,61 +695,29 @@ restore_backup() {
 
     check_restorable "$backup_scope" "$files" "$db"
 
-    # Scope-aware deletion and warning
+    # Scope-aware warning. What is replaced is decided by scope_paths.
     case "$backup_scope" in
         db)
             echo -e "${YELLOW}This will restore the database only (no files will be changed)${RESET}"
-            read -rp "Continue? [y/N] " yn
-            [[ "$yn" == "y" ]] || exit 0
             ;;
         plugins)
             echo -e "${YELLOW}This will delete this project's wp-content/plugins & restore from backup${RESET}"
-            read -rp "Continue? [y/N] " yn
-            [[ "$yn" == "y" ]] || exit 0
-            rm -rf "${PROJECT_ROOT}/wp-content/plugins"
             ;;
         themes)
             echo -e "${YELLOW}This will delete this project's wp-content/themes & restore from backup${RESET}"
-            read -rp "Continue? [y/N] " yn
-            [[ "$yn" == "y" ]] || exit 0
-            rm -rf "${PROJECT_ROOT}/wp-content/themes"
             ;;
         extensions)
             echo -e "${YELLOW}This will delete this project's plugins, themes, mu-plugins & drop-ins & restore from backup${RESET}"
-            read -rp "Continue? [y/N] " yn
-            [[ "$yn" == "y" ]] || exit 0
-            rm -rf "${PROJECT_ROOT}/wp-content/plugins"
-            rm -rf "${PROJECT_ROOT}/wp-content/themes"
-            rm -rf "${PROJECT_ROOT}/wp-content/mu-plugins"
-            # Remove drop-in PHP files
-            rm -f "${PROJECT_ROOT}"/wp-content/*.php
             ;;
         full)
             echo -e "${YELLOW}This will delete ALL project files except .ddev & restore from backup${RESET}"
-            read -rp "Continue? [y/N] " yn
-            [[ "$yn" == "y" ]] || exit 0
-            # Delete project files except .ddev
-            shopt -s dotglob nullglob
-            for path in "${PROJECT_ROOT}"/*; do
-                [ -e "$path" ] || continue
-                if [[ "$(basename "$path")" == ".ddev" ]]; then
-                    continue
-                fi
-                rm -rf "$path"
-            done
             ;;
     esac
+    read -rp "Continue? [y/N] " yn
+    [[ "$yn" == "y" ]] || exit 0
 
-    # Extract files (skip for db-only scope)
     if [ "$backup_scope" != "db" ]; then
-        if [ "$HAS_PV" = true ]; then
-            echo -e "${GREEN}✔ Extracting files (with progress)...${RESET}"
-            # pv can automatically detect file size when reading from a file
-            pv "${BACKUP_DIR}/${files}" | $GZIP_CMD -dc | tar -xf - -C "${PROJECT_ROOT}"
-        else
-            echo -e "${GREEN}✔ Extracting files...${RESET}"
-            $GZIP_CMD -dc "${BACKUP_DIR}/${files}" | tar -xf - -C "${PROJECT_ROOT}"
-        fi
+        restore_files "$backup_scope" "${BACKUP_DIR}/${files}"
     fi
 
     # Import only once the files are in place, never alongside: a failed

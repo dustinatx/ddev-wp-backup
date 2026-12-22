@@ -186,6 +186,7 @@ round_trip() { # SCOPE [DIR]
     changed="$(snapshot)"
     wpb "$dir" y restore "$scope" -n trip
     assert_restored "$scope" "$before" "$changed"
+    assert_no_staging
 }
 
 # ---------------------------------------------------------------- existing behaviour
@@ -595,16 +596,6 @@ t_import_starts_after_the_files_are_restored() {
         "$(cat "$SITE/../files-at-import")"
 }
 
-t_failed_extraction_never_imports() {
-    new_site "${FUNCNAME[0]}"
-    head -c 300000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
-    wpb "$SITE" "" plugins
-    truncate -s 100000 "$(archive)"
-    run wpb "$SITE" y restore plugins
-    [ "$RC" -ne 0 ] || fail "exit code 0"
-    [ ! -e "$SITE/../files-at-import" ] || fail "the database was imported"
-}
-
 # ---------------------------------------------------------------- backups that cannot be restored
 # The site is changed after the backup, so anything a restore replaces would show.
 backup_then_change() { # SCOPE
@@ -619,10 +610,13 @@ assert_restore_refused() { # SCOPE MESSAGE
     assert_same "$1: exit code" 1 "$RC"
     says "$2"
     says "Nothing was changed"
-    not_says "This will" # the warning before the prompt
     not_says "Restore complete"
     assert_same "$1: site changed" "$before" "$(snapshot)"
+    [ ! -e "$SITE/../files-at-import" ] || fail "$1: the database was imported"
+    assert_no_staging
 }
+
+assert_no_staging() { ! backup_files | grep -F restore. || fail "staging directory left behind"; }
 
 t_restore_refuses_a_missing_archive() {
     local scope
@@ -631,6 +625,7 @@ t_restore_refuses_a_missing_archive() {
         backup_then_change "$scope"
         rm "$(archive)"
         assert_restore_refused "$scope" "$(basename "$(archive)") is missing"
+        not_says "This will" # the warning before the prompt
     done
 }
 
@@ -641,6 +636,7 @@ t_restore_refuses_a_missing_dump() {
         wpb "$SITE" "" "$scope"
         rm "$(dump)"
         assert_restore_refused "$scope" "$(basename "$(dump)") is missing"
+        not_says "This will"
     done
 }
 
@@ -649,6 +645,7 @@ t_restore_refuses_a_damaged_dump() {
     backup_then_change plugins
     truncate -s 20 "$(dump)"
     assert_restore_refused plugins "$(basename "$(dump)") is damaged"
+    not_says "This will"
     : > "$(dump)"
     assert_restore_refused plugins "$(basename "$(dump)") is damaged"
 }
@@ -658,58 +655,89 @@ t_restore_refuses_an_unknown_scope() {
     backup_then_change plugins
     sed -i 's/"scope": "plugins"/"scope": "uploads"/' "$SITE/.ddev/backups/index.json"
     assert_restore_refused uploads "unknown scope 'uploads'"
+    not_says "This will"
 }
 
-# ---------------------------------------------------------------- known defects
-known_restore_with_truncated_archive_keeps_files() {
-    new_site "${FUNCNAME[0]}"
-    local before
-    head -c 300000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
-    wpb "$SITE" "" plugins
-    truncate -s 100000 "$SITE/.ddev/backups/$(last_id)-files.tar.gz"
-    before="$(plugin_files)"
-    run wpb "$SITE" y restore plugins
-    assert_same "plugin files changed" "$before" "$(plugin_files)"
-}
-
-assert_restore_keeps_plugin_files() {
-    local before
-    before="$(plugin_files)"
-    run wpb "$SITE" y restore plugins
-    assert_same "plugin files changed" "$before" "$(plugin_files)"
+t_restore_refuses_a_truncated_archive() {
+    local scope
+    for scope in plugins full; do
+        new_site "${FUNCNAME[0]}/$scope"
+        head -c 300000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
+        backup_then_change "$scope"
+        truncate -s 100000 "$(archive)"
+        assert_restore_refused "$scope" "Could not extract $(basename "$(archive)")"
+    done
 }
 
 # What a failed backup of a missing directory leaves: a valid archive of nothing.
-known_restore_with_empty_archive_keeps_files() {
-    new_site "${FUNCNAME[0]}"
-    wpb "$SITE" "" plugins
-    mutate_site
-    tar -czf "$(archive)" -T /dev/null
-    assert_restore_keeps_plugin_files
+t_restore_refuses_an_archive_without_the_scopes_files() {
+    local scope
+    for scope in plugins extensions full; do
+        new_site "${FUNCNAME[0]}/$scope"
+        backup_then_change "$scope"
+        tar -czf "$(archive)" -T /dev/null
+        assert_restore_refused "$scope" "has no files for scope '$scope'"
+    done
 }
 
-# Put a tar first in PATH that kills wp-backup as soon as it starts extracting.
-# TERM, because bash ignores INT in the background jobs this suite runs in.
-kill_during_extraction() {
-    local dir="$SUITE_TMP/${FUNCNAME[1]}/path"
+# Put a wrapper for TOOL first in PATH. It runs CODE, then the real tool.
+wrap_tool() { # TOOL CODE
+    local dir="$SITE/../path"
     mkdir "$dir"
-    cat > "$dir/tar" <<WRAPPER
-#!/bin/bash
-if [[ "\$1" == -x* ]]; then kill -TERM "\$PPID"; sleep 0.2; fi
-exec "$(command -v tar)" "\$@"
-WRAPPER
-    chmod +x "$dir/tar"
+    printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$dir/$1"
+    chmod +x "$dir/$1"
     PATH="$dir:$PATH"
 }
 
-known_killed_restore_keeps_files() {
+# TERM, because bash ignores INT in the background jobs this suite runs in.
+t_killed_during_extraction_changes_nothing() {
     new_site "${FUNCNAME[0]}"
-    wpb "$SITE" "" plugins
-    mutate_site
-    kill_during_extraction
-    assert_restore_keeps_plugin_files
+    backup_then_change full
+    # shellcheck disable=SC2016 # expanded by the wrapper
+    wrap_tool tar '[[ "$1" != -x* ]] || { kill -TERM "$PPID"; sleep 0.2; }'
+    assert_restore_refused full "Restore cancelled"
 }
 
+t_killed_during_the_swap_still_finishes() {
+    new_site "${FUNCNAME[0]}"
+    local before changed
+    before="$(snapshot)"
+    backup_then_change plugins
+    changed="$(snapshot)"
+    # shellcheck disable=SC2016 # expanded by the wrapper
+    wrap_tool mv 'kill -TERM "$PPID"'
+    wpb "$SITE" y restore plugins
+    assert_restored plugins "$before" "$changed"
+    assert_no_staging
+}
+
+t_failed_swap_keeps_the_previous_files() {
+    new_site "${FUNCNAME[0]}"
+    local before stage
+    backup_then_change plugins
+    before="$(cd "$SITE" && find wp-content/plugins -type f -exec md5sum {} \; | sort)"
+    # shellcheck disable=SC2016 # expanded by the wrapper
+    wrap_tool mv '[[ "$*" != */new/* ]] || exit 1'
+    run wpb "$SITE" y restore plugins
+    assert_same "exit code" 1 "$RC"
+    says "Restore stopped while replacing files"
+    [ ! -e "$SITE/../files-at-import" ] || fail "the database was imported"
+    stage="$(sed -n 's/^  Your previous files: //p' <<< "$OUT")"
+    assert_same "previous files" "$before" "$(cd "$stage" && find wp-content/plugins -type f -exec md5sum {} \; | sort)"
+}
+
+t_full_restore_ignores_ddev_dir_in_the_archive() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" full
+    tar -czf "$SITE/../with-ddev.tar.gz" -C "$SITE" --exclude=./.ddev/backups .
+    mv "$SITE/../with-ddev.tar.gz" "$(archive)"
+    echo "name: current" > "$SITE/.ddev/config.yaml"
+    wpb "$SITE" y restore full
+    assert_same "config.yaml" "name: current" "$(cat "$SITE/.ddev/config.yaml")"
+    [ ! -e "$SITE/.ddev/.ddev" ] || fail ".ddev was nested"
+}
+
+# ---------------------------------------------------------------- known defects
 known_failed_backup_leaves_no_archive() {
     new_site "${FUNCNAME[0]}"
     chmod 000 "$SITE/wp-content/plugins/alpha/alpha.php" # tar cannot read it (unless run as root)
