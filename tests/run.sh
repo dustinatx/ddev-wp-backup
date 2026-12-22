@@ -6,6 +6,10 @@
 #
 # Each t_* function runs in parallel, in its own fake project under a temp
 # directory, with a stub `ddev` first in PATH. A text file stands in for the DB.
+#
+# known_* functions check the correct behaviour of something wp-backup still gets
+# wrong. They are reported as KNOWN and don't fail the run. Once the defect is
+# fixed they do fail it: rename the function to t_*.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,7 +160,7 @@ scope_regex() {
 }
 
 assert_same() { # LABEL EXPECTED ACTUAL
-    [ "$2" = "$3" ] || { diff <(echo "$2") <(echo "$3"); fail "$1"; }
+    [ "$2" = "$3" ] || { diff <(echo "$2") <(echo "$3") || true; fail "$1"; }
 }
 
 # Inside the scope the site must match BEFORE; outside it must match CHANGED.
@@ -510,9 +514,61 @@ t_full_restore_works_without_wp_content() {
     assert_same "wiped site not restored" "$before" "$(snapshot)"
 }
 
+# ---------------------------------------------------------------- known defects
+plugin_files() { snapshot | grep -F ./wp-content/plugins; }
+
+# Only files are checked: the database import may still be running in the
+# background after a failed restore, which is part of the same defect.
+known_restore_with_missing_archive_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    local before
+    wpb "$SITE" "" plugins
+    rm "${SITE:?}/.ddev/backups/$(last_id)-files.tar.gz"
+    before="$(plugin_files)"
+    run wpb "$SITE" y restore plugins
+    assert_same "plugin files changed" "$before" "$(plugin_files)"
+}
+
+known_restore_with_truncated_archive_keeps_files() {
+    new_site "${FUNCNAME[0]}"
+    local before
+    head -c 300000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
+    wpb "$SITE" "" plugins
+    truncate -s 100000 "$SITE/.ddev/backups/$(last_id)-files.tar.gz"
+    before="$(plugin_files)"
+    run wpb "$SITE" y restore plugins
+    assert_same "plugin files changed" "$before" "$(plugin_files)"
+}
+
+known_failed_backup_leaves_no_archive() {
+    new_site "${FUNCNAME[0]}"
+    chmod 000 "$SITE/wp-content/plugins/alpha/alpha.php" # tar cannot read it (unless run as root)
+    run wpb "$SITE" "" plugins
+    [ "$RC" -ne 0 ]
+    assert_same "archive left behind" "" "$(backup_files | grep -F -- -files.tar.gz || true)"
+}
+
+known_extensions_backup_works_without_mu_plugins() {
+    new_site "${FUNCNAME[0]}"
+    rm -r "${SITE:?}/wp-content/mu-plugins"
+    run wpb "$SITE" "" extensions
+    assert_same "exit code" 0 "$RC"
+}
+
+# rebuild records `files: null` for db backups, which cleanup then misreads.
+known_cleanup_of_db_backups_works_after_rebuild() {
+    new_site "${FUNCNAME[0]}"
+    local d1=db-20260101-000001-a d2=db-20260101-000002-b d3=db-20260101-000003-c p1=plugins-20260101-000004-a
+    seed_backups "$d1" "$d2" "$d3" "$p1"
+    run wpb "$SITE" y cleanup db --keep 1
+    assert_backups "keep 1" "$d3" "$p1"
+    run wpb "$SITE" y cleanup db
+    assert_backups "whole scope" "$p1"
+}
+
 # ---------------------------------------------------------------- runner
-tests=() pids=() failed=0
-while read -r _ _ t; do [[ "$t" == t_* ]] && tests+=("$t"); done < <(declare -F)
+tests=() pids=() failed=0 known=0
+while read -r _ _ t; do [[ "$t" == t_* || "$t" == known_* ]] && tests+=("$t"); done < <(declare -F)
 
 echo "Testing $WP_BACKUP"
 for t in "${tests[@]}"; do
@@ -520,13 +576,25 @@ for t in "${tests[@]}"; do
     pids+=($!)
 done
 for i in "${!tests[@]}"; do
+    t="${tests[$i]}" log="$SUITE_TMP/logs/${tests[$i]}" problem=""
     if wait "${pids[$i]}"; then
-        echo "ok    ${tests[$i]}"
+        [[ "$t" != known_* ]] || problem="this defect is now fixed: rename the test to t_${t#known_}"
+    elif [[ "$t" != known_* ]]; then
+        problem="see its output:"
+    elif ! grep -q '^FAIL: ' "$log"; then
+        problem="stopped before its check:"
     else
-        echo "FAIL  ${tests[$i]}"
-        sed 's/^/      | /' "$SUITE_TMP/logs/${tests[$i]}"
+        known=$((known + 1))
+        echo "KNOWN $t ($(sed -n 's/^FAIL: //p' "$log"))"
+        continue
+    fi
+    if [ -z "$problem" ]; then
+        echo "ok    $t"
+    else
+        echo "FAIL  $t: $problem"
+        sed 's/^/      | /' "$log"
         failed=$((failed + 1))
     fi
 done
-echo "$((${#tests[@]} - failed)) passed, $failed failed"
+echo "$((${#tests[@]} - failed - known)) passed, $known known defects, $failed failed"
 [ "$failed" -eq 0 ]
