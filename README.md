@@ -158,11 +158,11 @@ When multiple backups share a name, use the specific ID:
 ddev wp-backup restore -i plugins-20251207-091855-before_update
 ```
 
-### What Gets Deleted During Restore?
+### What Gets Replaced During Restore?
 
-The restore process **deletes files** based on scope before extracting the backup:
+A restore **deletes the current files** in the backup's scope and puts the backed-up ones in their place:
 
-| Scope | What Gets Deleted |
+| Scope | What Gets Replaced |
 |-------|------------------|
 | `db` | Nothing (database only) |
 | `plugins` | wp-content/plugins |
@@ -170,7 +170,13 @@ The restore process **deletes files** based on scope before extracting the backu
 | `extensions` | plugins, themes, mu-plugins & drop-in PHP files |
 | `full` | Everything except .ddev |
 
-**You will be prompted to confirm** before any files are deleted.
+**You will be prompted to confirm** before anything is changed.
+
+### If a Restore Fails
+
+- **Missing or damaged backup:** the site is left as it was. The archive is extracted in full next to your backups before any current file is touched, so a restore needs free disk space for one uncompressed copy of the files.
+- **Database import fails:** the files have already been restored by then. The error shows the `ddev import-db` command that retries the database.
+- **Stopped while replacing files** (rare): the error shows where your previous files are. If the computer lost power instead, look in `.ddev/backups/restore.*/old`. Check there before running `ddev wp-backup cleanup`, which removes it.
 
 ## Cleanup
 

@@ -50,7 +50,9 @@ This is a DDEV custom commands repository. The primary command is `wp-backup`, a
 **Restore Backup** (`restore_backup`):
 - **Priority Order**: ID > (scope + name) > name > scope > latest
 - Multiple backups can share the same name; restore uses most recent
-- Scope-aware deletion with user confirmation
+- Order: `check_restorable` (files exist, dump is intact) > confirm > `restore_files` > `ddev import-db`
+- `restore_files` extracts to `.ddev/backups/restore.XXXXXX/new`, then swaps by renaming; until the swap, a failure changes nothing
+- The import runs last and never in parallel: a failed extraction must not change the DB, and `import-db` writes wp-config files
 
 **List Backups** (`list_backups`):
 - Auto-cleans stale index entries (missing files)
@@ -98,12 +100,12 @@ else
 fi
 ```
 
-Scope-aware deletion during restore (lines 574-617):
-- `db`: No file deletion (database only)
-- `plugins`: Deletes wp-content/plugins
-- `themes`: Deletes wp-content/themes
-- `extensions`: Deletes plugins, themes, mu-plugins & drop-in PHP files
-- `full`: Deletes all files except .ddev
+What a restore replaces, decided by `scope_paths`:
+- `db`: No files (database only)
+- `plugins`: wp-content/plugins
+- `themes`: wp-content/themes
+- `extensions`: plugins, themes, mu-plugins & drop-in PHP files
+- `full`: Everything except .ddev
 
 ### Dependencies
 
@@ -125,14 +127,14 @@ INDEX_FILE="${BACKUP_DIR}/index.json"      # Metadata index
 ### Common Development Patterns
 
 **When modifying backup scopes**:
-1. Update `valid_scopes` array (line 106)
-2. Add case to `build_tar_command` (lines 255-289)
-3. Add case to scope-aware deletion in `restore_backup` (lines 574-617)
-4. Update help text in `show_help` (lines 137-142)
-5. Update argument parser to include new scope (line 987)
+1. Update `valid_scopes` array
+2. Add case to `build_tar_command`
+3. Add case to `scope_paths`, and the warning in `restore_backup`
+4. Update help text in `show_help`
+5. Update argument parser to include new scope
 
 **When adding new operations**:
-- Add case to main argument parser (lines 897-1012)
+- Add case to main argument parser (the `case "$COMMAND"` at the end)
 - Follow pattern of existing operations for consistency
 - Always validate scope with `is_valid_scope` before use
 
