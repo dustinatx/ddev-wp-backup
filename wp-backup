@@ -30,6 +30,12 @@ RESET="\033[0m"
 # ----------------------------------------------------------
 PROJECT_ROOT="${DDEV_APPROOT:-.}"
 
+if [ ! -f "${PROJECT_ROOT}/.ddev/config.yaml" ]; then
+    echo -e "${RED}Error:${RESET} $(realpath "$PROJECT_ROOT") is not a DDEV project (no .ddev/config.yaml)." >&2
+    echo "Run this as 'ddev wp-backup' from inside a project." >&2
+    exit 1
+fi
+
 # DDEV runs host commands in the caller's directory. Work from the root so tar
 # and nested ddev calls agree with PROJECT_ROOT, even if restore deletes that
 # directory.

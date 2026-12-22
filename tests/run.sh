@@ -227,6 +227,40 @@ t_restore_from_inside_deleted_directory() {
     assert_restored plugins "$before" "$changed"
 }
 
+# ---------------------------------------------------------------- project check
+# Run the script directly, without ddev setting DDEV_APPROOT.
+direct() { # DIR ARGS...
+    local dir="$1"
+    shift
+    assert_sandboxed
+    (cd "$dir" && unset DDEV_APPROOT && PATH="$SUITE_TMP/bin:$PATH" "$WP_BACKUP" "$@" < /dev/null)
+}
+
+t_refuses_to_run_outside_a_project() {
+    new_site "$FUNCNAME"
+    local dir="$SUITE_TMP/$FUNCNAME/elsewhere" out
+    mkdir "$dir"
+    if out="$(direct "$dir" list 2>&1)"; then fail "ran outside a project"; fi
+    grep -q 'not a DDEV project' <<< "$out" || fail "unclear message: $out"
+    assert_same "files created outside a project" "" "$(ls -A "$dir")"
+}
+
+t_direct_run_from_project_root_works() {
+    new_site "$FUNCNAME"
+    direct "$SITE" plugins
+    assert_same "backups made" 1 "$(index_count)"
+}
+
+t_full_restore_works_without_wp_content() {
+    new_site "$FUNCNAME"
+    local before
+    before="$(snapshot)"
+    wpb "$SITE" "" full
+    rm -r "$SITE/wp-content"
+    wpb "$SITE" y restore full
+    assert_same "wiped site not restored" "$before" "$(snapshot)"
+}
+
 # ---------------------------------------------------------------- runner
 tests=() pids=() failed=0
 while read -r _ _ t; do [[ "$t" == t_* ]] && tests+=("$t"); done < <(declare -F)
