@@ -655,11 +655,6 @@ restore_backup() {
             ;;
     esac
 
-    # Start DB import in background (runs in parallel with file extraction)
-    local db_pid=""
-    ddev import-db --file="${BACKUP_DIR}/${db}" &
-    db_pid=$!
-
     # Extract files (skip for db-only scope)
     if [ "$backup_scope" != "db" ]; then
         if [ "$HAS_PV" = true ]; then
@@ -672,10 +667,14 @@ restore_backup() {
         fi
     fi
 
-    # Wait for DB import to complete
+    # Import only once the files are in place, never alongside: a failed
+    # extraction must not change the DB, import-db writes wp-config files, and
+    # newer plugins must not run against the older DB.
     echo -e "${GREEN}✔ Importing database...${RESET}"
-    if ! wait "$db_pid"; then
+    if ! ddev import-db --file="${BACKUP_DIR}/${db}" < /dev/null; then
         echo -e "${RED}✗ Database import failed${RESET}"
+        [ "$backup_scope" = "db" ] || echo "  The files were restored. Only the database still needs importing."
+        echo "  To try again: ddev import-db --file=\"${BACKUP_DIR}/${db}\""
         exit 1
     fi
 

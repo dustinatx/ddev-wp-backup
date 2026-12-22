@@ -26,6 +26,8 @@ cat > "$SUITE_TMP/bin/ddev" <<'STUB'
 #
 # STUB_FAIL      fail this command (export-db or import-db)
 # STUB_BAD_DUMP  if set, export-db succeeds but writes a file that is not gzip
+#
+# import-db first records the site's files, in files-at-import next to the site.
 set -euo pipefail
 root="$(/bin/pwd -P 2>/dev/null)" || { echo "stub ddev: error determining the current directory" >&2; exit 1; }
 while [ ! -f "$root/.ddev/config.yaml" ]; do
@@ -36,7 +38,9 @@ if [ "${STUB_FAIL:-}" = "$1" ]; then echo "stub ddev: forced failure of $1" >&2;
 case "$*" in
     "export-db --gzip -f "*)
         if [ -n "${STUB_BAD_DUMP:-}" ]; then echo "not gzip" > "$4"; else gzip -c "$root/.ddev/stub-db.txt" > "$4"; fi ;;
-    "import-db --file="*)    gzip -dc "${2#--file=}" > "$root/.ddev/stub-db.txt" ;;
+    "import-db --file="*)
+        (cd "$root" && find . -path ./.ddev -prune -o -type f -print | sort) > "$root/../files-at-import"
+        gzip -dc "${2#--file=}" > "$root/.ddev/stub-db.txt" ;;
     *) echo "stub ddev: unexpected arguments: $*" >&2; exit 1 ;;
 esac
 STUB
@@ -444,6 +448,8 @@ t_failed_import_is_reported() {
         says "Database import failed"
         not_says "Restore complete"
     done
+    says "The files were restored"
+    says "To try again: ddev import-db --file="
 }
 
 # ---------------------------------------------------------------- missing tools
@@ -576,6 +582,27 @@ t_scoped_restore_works_without_wp_content() {
     rm -r "${SITE:?}/wp-content"
     wpb "$SITE" y restore plugins
     assert_same "plugins not restored" "$before" "$(plugin_files)"
+}
+
+t_import_starts_after_the_files_are_restored() {
+    new_site "${FUNCNAME[0]}"
+    # Large enough that extraction would still be running if they overlapped.
+    head -c 20000000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
+    wpb "$SITE" "" full
+    mutate_site
+    wpb "$SITE" y restore full
+    assert_same "files at import" "$(cd "$SITE" && find . -path ./.ddev -prune -o -type f -print | sort)" \
+        "$(cat "$SITE/../files-at-import")"
+}
+
+t_failed_extraction_never_imports() {
+    new_site "${FUNCNAME[0]}"
+    head -c 300000 /dev/urandom > "$SITE/wp-content/plugins/beta/big.bin"
+    wpb "$SITE" "" plugins
+    truncate -s 100000 "$(archive)"
+    run wpb "$SITE" y restore plugins
+    [ "$RC" -ne 0 ] || fail "exit code 0"
+    [ ! -e "$SITE/../files-at-import" ] || fail "the database was imported"
 }
 
 # ---------------------------------------------------------------- backups that cannot be restored
