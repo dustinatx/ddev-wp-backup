@@ -108,6 +108,30 @@ hide_tools() { # NAME...
     for name in "$@"; do ! command -v "$name" || fail "$name is still in PATH"; done
 }
 
+# Make small backups with these exact IDs, so tests can choose their dates.
+seed_backups() { # ID...
+    local dir="$SITE/.ddev/backups" id
+    mkdir -p "$dir"
+    for id in "$@"; do
+        gzip -c "$SITE/.ddev/stub-db.txt" > "$dir/$id-db.sql.gz"
+        [[ "$id" == db-* ]] || tar -czf "$dir/$id-files.tar.gz" -C "$SITE" wp-content/index.php
+    done
+    wpb "$SITE" "" rebuild
+}
+
+# Exactly these backups remain, both in the index and as files.
+assert_backups() { # LABEL ID...
+    local label="$1" id files=(index.json)
+    shift
+    for id in "$@"; do
+        files+=("$id-db.sql.gz")
+        [[ "$id" == db-* ]] || files+=("$id-files.tar.gz")
+    done
+    assert_same "$label: files" "$(printf '%s\n' "${files[@]}" | sort)" "$(backup_files | sort)"
+    assert_same "$label: index" "$([ $# -eq 0 ] || printf '%s\n' "$@" | sort)" \
+        "$(jq -r '.[].id' "$SITE/.ddev/backups/index.json" | sort)"
+}
+
 backup_files() { (cd "$SITE/.ddev/backups" && ls); }
 last_id() { jq -r '.[-1].id' "$SITE/.ddev/backups/index.json"; }
 index_count() { jq length "$SITE/.ddev/backups/index.json"; }
@@ -218,6 +242,154 @@ t_list_cleanup_and_rebuild() {
     echo "[]" > "$SITE/.ddev/backups/index.json"
     wpb "$SITE" "" rebuild
     assert_same "backups found by rebuild" 2 "$(index_count)"
+}
+
+# ---------------------------------------------------------------- choosing a backup to restore
+assert_restore_picks() { # ID ARGS...
+    local id="$1"
+    shift
+    run wpb "$SITE" n restore "$@"
+    assert_same "restore $*" "$id" "$(sed -n '1s/.* //p' <<< "$OUT")"
+}
+
+t_restore_priority() {
+    new_site "${FUNCNAME[0]}"
+    local plugins_a=plugins-20260101-000001-a themes_a=themes-20260101-000002-a \
+        plugins_b=plugins-20260101-000003-b db_c=db-20260101-000004-c
+    seed_backups "$plugins_a" "$themes_a" "$plugins_b" "$db_c"
+    assert_restore_picks "$plugins_a" -i "$plugins_a"
+    assert_restore_picks "$plugins_a" themes -n b -i "$plugins_a"
+    assert_restore_picks "$plugins_a" plugins -n a
+    assert_restore_picks "$themes_a" -n a
+    assert_restore_picks "$plugins_b" plugins
+    assert_restore_picks "$db_c"
+}
+
+t_restore_without_a_match_changes_nothing() {
+    new_site "${FUNCNAME[0]}"
+    seed_backups plugins-20260101-000001-a themes-20260101-000002-b
+    local before args
+    before="$(snapshot)"
+    for args in "-i nope" "themes -n a" "-n nope" "full"; do
+        # shellcheck disable=SC2086 # split into arguments on purpose
+        run wpb "$SITE" y restore $args
+        assert_same "restore $args: exit code" 1 "$RC"
+        says "No matching backup found"
+    done
+    assert_same "site changed" "$before" "$(snapshot)"
+}
+
+# ---------------------------------------------------------------- cleanup
+t_cleanup_by_scope_name_and_all() {
+    new_site "${FUNCNAME[0]}"
+    local before p1=plugins-20260101-000001-a p2=plugins-20260101-000002-b \
+        t1=themes-20260101-000003-a t2=themes-20260101-000004-c d1=db-20260101-000005-d
+    before="$(snapshot)"
+    seed_backups "$p1" "$p2" "$t1" "$t2" "$d1"
+    wpb "$SITE" n cleanup
+    wpb "$SITE" n cleanup plugins
+    wpb "$SITE" n cleanup themes --keep 1
+    assert_backups "declined" "$p1" "$p2" "$t1" "$t2" "$d1"
+    wpb "$SITE" y cleanup a
+    assert_backups "by name" "$p2" "$t2" "$d1"
+    wpb "$SITE" y cleanup plugins
+    assert_backups "by scope" "$t2" "$d1"
+    wpb "$SITE" y cleanup
+    assert_backups "all"
+    assert_same "cleanup changed the site" "$before" "$(snapshot)"
+}
+
+t_cleanup_db_scope() {
+    new_site "${FUNCNAME[0]}"
+    local plugins
+    wpb "$SITE" "" plugins; plugins="$(last_id)"
+    wpb "$SITE" "" db -n one
+    wpb "$SITE" "" db -n two
+    wpb "$SITE" y cleanup db
+    assert_backups "db scope" "$plugins"
+}
+
+t_cleanup_keep_across_scopes() {
+    new_site "${FUNCNAME[0]}"
+    local p1=plugins-20260101-000001-a p2=plugins-20260101-000002-b p3=plugins-20260101-000003-c \
+        f1=full-20260101-000004-a f2=full-20260101-000005-b d1=db-20260101-000006-a
+    seed_backups "$p1" "$p2" "$p3" "$f1" "$f2" "$d1"
+    run wpb "$SITE" y cleanup --keep 5
+    says "No backups to delete"
+    assert_backups "keep 5" "$p1" "$p2" "$p3" "$f1" "$f2" "$d1"
+    wpb "$SITE" y cleanup --keep 1
+    assert_backups "keep 1" "$p3" "$f2" "$d1"
+}
+
+t_cleanup_mistakes_delete_nothing() {
+    new_site "${FUNCNAME[0]}"
+    local args
+    seed_backups plugins-20260101-000001-a
+    for args in "--keep x" "a --keep 1" "nope" "themes --keep 1"; do
+        # shellcheck disable=SC2086 # split into arguments on purpose
+        run wpb "$SITE" y cleanup $args
+        assert_same "cleanup $args: exit code" 1 "$RC"
+        assert_backups "cleanup $args" plugins-20260101-000001-a
+    done
+}
+
+# ---------------------------------------------------------------- list, rebuild and commands
+t_list_drops_entries_with_missing_files() {
+    new_site "${FUNCNAME[0]}"
+    seed_backups plugins-20260101-000001-gone themes-20260101-000002-here
+    rm "${SITE:?}/.ddev/backups/plugins-20260101-000001-gone-files.tar.gz"
+    run wpb "$SITE" "" list
+    assert_same "exit code" 0 "$RC"
+    says here
+    not_says gone
+    assert_same "index entries" 1 "$(index_count)"
+}
+
+t_list_with_nothing_to_show() {
+    new_site "${FUNCNAME[0]}"
+    run wpb "$SITE" "" list
+    assert_same "empty: exit code" 0 "$RC"
+    says "No backups found"
+    seed_backups plugins-20260101-000001-a
+    run wpb "$SITE" "" list themes
+    assert_same "no match: exit code" 0 "$RC"
+    says "No backups found"
+}
+
+t_rebuild_matches_the_original_index() {
+    new_site "${FUNCNAME[0]}"
+    local scope before entries='sort_by(.id) | map({id, scope, name, db})'
+    for scope in db plugins themes extensions full; do wpb "$SITE" "" "$scope" -n "my-$scope"; done
+    wpb "$SITE" "" db
+    before="$(jq "$entries" "$SITE/.ddev/backups/index.json")"
+    rm "${SITE:?}/.ddev/backups/index.json"
+    wpb "$SITE" "" rebuild
+    assert_same "index entries" "$before" "$(jq "$entries" "$SITE/.ddev/backups/index.json")"
+}
+
+t_backup_names() {
+    new_site "${FUNCNAME[0]}"
+    wpb "$SITE" "" plugins -n "Before Update!"
+    [[ "$(last_id)" == plugins-*-before_update ]] || fail "-n gave $(last_id)"
+    wpb "$SITE" "" themes --name before-update
+    [[ "$(last_id)" == themes-*-before-update ]] || fail "--name gave $(last_id)"
+    wpb "$SITE" "" -n first
+    [[ "$(last_id)" == full-*-first ]] || fail "-n without a scope gave $(last_id)"
+}
+
+t_help_and_invalid_commands_create_nothing() {
+    new_site "${FUNCNAME[0]}"
+    local args
+    for args in -h --help "list --help" "restore --help" "cleanup --help" "rebuild --help"; do
+        # shellcheck disable=SC2086 # split into arguments on purpose
+        run wpb "$SITE" y $args
+        assert_same "$args: exit code" 0 "$RC"
+        says "Usage:"
+    done
+    run wpb "$SITE" y nope
+    assert_same "invalid command: exit code" 1 "$RC"
+    says "Invalid scope or command 'nope'"
+    assert_backups "after help and mistakes"
 }
 
 # ---------------------------------------------------------------- failures
